@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterator
 from datetime import date
 
 from selectolax.parser import HTMLParser, Node
@@ -29,30 +30,35 @@ GRADE_TABLE_HEADERS = {
 
 
 def parse_grades_html(html: str) -> list[Grade]:
+    return [
+        _parse_grade_row(cells, academic_year=academic_year, semester=semester)
+        for academic_year, semester, row in iter_grade_rows(html)
+        if (cells := [clean_text(cell) for cell in row.css("td")])
+    ]
+
+
+def iter_grade_rows(html: str) -> Iterator[tuple[str | None, str | None, Node]]:
+    """Yield (academic year, semester, row) for every course row of the electronic index.
+
+    Headings and tables are walked in document order; `tree.css("h2, h3, table")` groups matches
+    by selector, which would label every row with the last heading of the page.
+    """
     tree = HTMLParser(html)
-    grades: list[Grade] = []
+    root = tree.body or tree.root
+    if root is None:
+        return
     academic_year: str | None = None
     semester: str | None = None
 
-    for node in tree.css("h2, h3, table"):
-        text = clean_text(node)
-        if node.tag == "h2":
+    for node in root.traverse():
+        if node.tag in {"h2", "h3"}:
+            text = clean_text(node)
+            semester = (_parse_semester(text) if node.tag == "h3" else None) or semester
             academic_year = _parse_academic_year(text) or academic_year
-            continue
-
-        if node.tag == "h3":
-            parsed_semester = _parse_semester(text)
-            if parsed_semester:
-                semester = parsed_semester
-            parsed_year = _parse_academic_year(text)
-            if parsed_year:
-                academic_year = parsed_year
-            continue
-
-        if node.tag == "table" and _is_grade_table(node):
-            grades.extend(_parse_grade_table(node, academic_year=academic_year, semester=semester))
-
-    return grades
+        elif node.tag == "table" and _is_grade_table(node):
+            for row in node.css("tr"):
+                if len(row.css("td")) == 13:
+                    yield academic_year, semester, row
 
 
 def _is_grade_table(table: Node) -> bool:
@@ -60,44 +66,33 @@ def _is_grade_table(table: Node) -> bool:
     return GRADE_TABLE_HEADERS.issubset(headers)
 
 
-def _parse_grade_table(
-    table: Node,
+def _parse_grade_row(
+    cells: list[str],
     *,
     academic_year: str | None,
     semester: str | None,
-) -> list[Grade]:
-    grades: list[Grade] = []
-
-    for row in table.css("tr"):
-        cells = [clean_text(cell) for cell in row.css("td")]
-        if len(cells) != 13:
-            continue
-
-        credit_awarded, credit_awarded_on = _parse_status_date(cells[8])
-        grade, grade_awarded_on = _parse_grade(cells[10])
-        grades.append(
-            Grade(
-                course_code=blank_to_none(cells[0]),
-                course_name=cells[1],
-                language=_parse_enum(CourseLanguage, cells[2]),
-                course_type=_parse_enum(CourseType, cells[3]),
-                credits=parse_float(cells[4]),
-                in_study_plan=_parse_bool(cells[5]),
-                completion=_parse_enum(CompletionType, cells[6]),
-                elearning=_parse_bool(cells[7]),
-                credit_awarded=credit_awarded,
-                credit_awarded_on=credit_awarded_on,
-                points=parse_float(cells[9]),
-                grade=grade,
-                grade_awarded_on=grade_awarded_on,
-                exam_term=parse_int(cells[11]),
-                absolved=_parse_bool(cells[12]),
-                academic_year=academic_year,
-                semester=semester,
-            )
-        )
-
-    return grades
+) -> Grade:
+    credit_awarded, credit_awarded_on = _parse_status_date(cells[8])
+    grade, grade_awarded_on = _parse_grade(cells[10])
+    return Grade(
+        course_code=blank_to_none(cells[0]),
+        course_name=cells[1],
+        language=_parse_enum(CourseLanguage, cells[2]),
+        course_type=_parse_enum(CourseType, cells[3]),
+        credits=parse_float(cells[4]),
+        in_study_plan=_parse_bool(cells[5]),
+        completion=_parse_enum(CompletionType, cells[6]),
+        elearning=_parse_bool(cells[7]),
+        credit_awarded=credit_awarded,
+        credit_awarded_on=credit_awarded_on,
+        points=parse_float(cells[9]),
+        grade=grade,
+        grade_awarded_on=grade_awarded_on,
+        exam_term=parse_int(cells[11]),
+        absolved=_parse_bool(cells[12]),
+        academic_year=academic_year,
+        semester=semester,
+    )
 
 
 def _parse_academic_year(text: str) -> str | None:

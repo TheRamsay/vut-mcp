@@ -1,5 +1,6 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from urllib.parse import urljoin
@@ -49,6 +50,8 @@ from vut_studis.constants import (
     GRADES_CACHE_TTL,
     PERSONAL_SCHEDULE_PATH,
     SCHEDULE_CACHE_TTL,
+    STUDY_SELECTION_PATH,
+    STUDY_SELECTION_PATH_SELECT,
 )
 from vut_studis.errors import StudisAuthError, StudisParseError
 from vut_studis.models import (
@@ -73,6 +76,7 @@ from vut_studis.models import (
     RecentChanges,
     ScheduleItem,
     StudentSummary,
+    Study,
 )
 from vut_studis.notifications import (
     NotificationMode,
@@ -89,8 +93,9 @@ from vut_studis.parsers.assignments import (
     parse_course_assignments_html,
 )
 from vut_studis.parsers.course_updates import parse_course_updates_html
-from vut_studis.parsers.grades import parse_grades_html
+from vut_studis.parsers.grades import iter_grade_rows, parse_grades_html
 from vut_studis.parsers.schedule import parse_schedule_html
+from vut_studis.parsers.studies import parse_studies_html
 from vut_studis.parsers.terms import parse_course_terms_html
 from vut_studis.transport import StudisTransport
 
@@ -106,6 +111,7 @@ class StudisClient:
         self.settings = settings or load_settings()
         self.cache = cache_store or CacheStore.from_settings(self.settings)
         self.transport = transport or StudisTransport(self.settings)
+        self._study_override: str | None = None
 
     async def _get_html(self, path: str) -> str:
         return await self.transport.get_html(path)
@@ -232,6 +238,50 @@ class StudisClient:
         )
         return sorted(actions, key=pending_action_sort_key)
 
+    async def list_studies(self) -> list[Study]:
+        """All studies of the student (current and finished), with the one Studis has selected."""
+        return parse_studies_html(await self._get_html(STUDY_SELECTION_PATH))
+
+    @asynccontextmanager
+    async def selected_study(self, study_id: str) -> AsyncIterator[Study]:
+        """Temporarily select another study; the e-index and course details then show its data.
+
+        Studis keeps the selected study in the session (the study switcher in its menu), so this
+        is a GET that changes only which study the session views. The original selection is
+        restored on exit; if the selection was lost meanwhile (e.g. a re-login), exit raises
+        StudisParseError so the caller can discard what it fetched.
+        """
+        studies = await self.list_studies()
+        original = next((study for study in studies if study.selected), None)
+        target = next((study for study in studies if study.id == study_id), None)
+        if target is None:
+            raise ValueError(f"Unknown study {study_id!r}.")
+        if original is None:
+            raise StudisParseError("The currently selected study was not found.")
+        if original.id == study_id:
+            yield target
+            return
+
+        await self._select_study(study_id)
+        self._study_override = study_id
+        try:
+            yield target
+            still_selected = any(
+                study.selected and study.id == study_id for study in await self.list_studies()
+            )
+            if not still_selected:
+                raise StudisParseError(f"Study {study_id!r} was deselected while reading it.")
+        finally:
+            self._study_override = None
+            await self._select_study(original.id)
+
+    async def _select_study(self, study_id: str) -> None:
+        if not study_id.isdigit():
+            raise ValueError("study_id must be numeric")
+        html = await self._get_html(f"{STUDY_SELECTION_PATH_SELECT}{study_id}")
+        if not any(study.selected and study.id == study_id for study in parse_studies_html(html)):
+            raise StudisParseError(f"Studis did not select study {study_id!r}.")
+
     async def get_grades(self, *, force_refresh: bool = False) -> list[Grade]:
         result = await self.cache.get_or_fetch(
             key=self._cache_key("grades"),
@@ -324,6 +374,7 @@ class StudisClient:
         self,
         course_code: str,
         *,
+        academic_year: str | None = None,
         force_refresh: bool = False,
     ) -> CourseAssessment:
         return await self._get_cached_course_detail(
@@ -331,12 +382,15 @@ class StudisClient:
             resource_type="course_assessment",
             ttl=COURSE_DETAIL_CACHE_TTL,
             force_refresh=force_refresh,
-            fetch=lambda: self._fetch_course_assessment_live(course_code),
+            academic_year=academic_year,
+            fetch=lambda: self._fetch_course_assessment_live(course_code, academic_year),
             model_type=CourseAssessment,
         )
 
-    async def _fetch_course_assessment_live(self, course_code: str) -> CourseAssessment:
-        response = await self._get_course_detail_response(course_code)
+    async def _fetch_course_assessment_live(
+        self, course_code: str, academic_year: str | None = None
+    ) -> CourseAssessment:
+        response = await self._get_course_detail_response(course_code, academic_year)
         return parse_course_assessment_html(response.text, base_url=str(response.url))
 
     async def get_assessment_message(
@@ -345,10 +399,12 @@ class StudisClient:
         item_order: int,
         entry_order: int | None = None,
         *,
+        academic_year: str | None = None,
         force_refresh: bool = False,
     ) -> AssessmentMessage:
         assessment = await self.get_course_assessment(
             course_code,
+            academic_year=academic_year,
             force_refresh=force_refresh,
         )
         item, entry, message_url = find_assessment_message_target(
@@ -362,6 +418,7 @@ class StudisClient:
             key=self._cache_key(
                 "assessment_message",
                 course_code.casefold(),
+                academic_year or "",
                 str(item_order),
                 str(entry_order or ""),
                 url_hash,
@@ -404,6 +461,7 @@ class StudisClient:
         self,
         course_code: str,
         *,
+        academic_year: str | None = None,
         force_refresh: bool = False,
     ) -> CourseTerms:
         return await self._get_cached_course_detail(
@@ -411,18 +469,22 @@ class StudisClient:
             resource_type="course_terms",
             ttl=COURSE_DETAIL_CACHE_TTL,
             force_refresh=force_refresh,
-            fetch=lambda: self._fetch_course_terms_live(course_code),
+            academic_year=academic_year,
+            fetch=lambda: self._fetch_course_terms_live(course_code, academic_year),
             model_type=CourseTerms,
         )
 
-    async def _fetch_course_terms_live(self, course_code: str) -> CourseTerms:
-        response = await self._get_course_detail_response(course_code)
+    async def _fetch_course_terms_live(
+        self, course_code: str, academic_year: str | None = None
+    ) -> CourseTerms:
+        response = await self._get_course_detail_response(course_code, academic_year)
         return parse_course_terms_html(response.text, base_url=str(response.url))
 
     async def get_course_assignments(
         self,
         course_code: str,
         *,
+        academic_year: str | None = None,
         force_refresh: bool = False,
     ) -> CourseAssignments:
         return await self._get_cached_course_detail(
@@ -430,12 +492,15 @@ class StudisClient:
             resource_type="course_assignments",
             ttl=COURSE_DETAIL_CACHE_TTL,
             force_refresh=force_refresh,
-            fetch=lambda: self._fetch_course_assignments_live(course_code),
+            academic_year=academic_year,
+            fetch=lambda: self._fetch_course_assignments_live(course_code, academic_year),
             model_type=CourseAssignments,
         )
 
-    async def _fetch_course_assignments_live(self, course_code: str) -> CourseAssignments:
-        response = await self._get_course_detail_response(course_code)
+    async def _fetch_course_assignments_live(
+        self, course_code: str, academic_year: str | None = None
+    ) -> CourseAssignments:
+        response = await self._get_course_detail_response(course_code, academic_year)
         assignments = parse_course_assignments_html(response.text, base_url=str(response.url))
         enriched = []
 
@@ -531,9 +596,11 @@ class StudisClient:
         force_refresh: bool,
         fetch: Callable[[], Awaitable[M]],
         model_type: type[M],
+        academic_year: str | None = None,
     ) -> M:
+        key_parts = [course_code.casefold(), *([academic_year] if academic_year else [])]
         result = await self.cache.get_or_fetch(
-            key=self._cache_key(resource_type, course_code.casefold()),
+            key=self._cache_key(resource_type, *key_parts),
             resource_type=resource_type,
             ttl=ttl,
             force_refresh=force_refresh,
@@ -543,9 +610,11 @@ class StudisClient:
         )
         return result.value
 
-    async def _get_course_detail_response(self, course_code: str) -> httpx.Response:
+    async def _get_course_detail_response(
+        self, course_code: str, academic_year: str | None = None
+    ) -> httpx.Response:
         html = await self._get_html(ELECTRONIC_INDEX_PATH)
-        detail_path = _find_course_detail_path(html, course_code)
+        detail_path = _find_course_detail_path(html, course_code, academic_year)
         return await self._get_response(detail_path)
 
     async def get_student_summary(self, *, force_refresh: bool = False) -> StudentSummary:
@@ -724,6 +793,8 @@ class StudisClient:
     def _cache_scope(self) -> str:
         identity = self.settings.username or self.settings.session_cookie or "anonymous"
         raw_scope = f"{self.settings.base_url}|{identity}"
+        if self._study_override is not None:
+            raw_scope += f"|study:{self._study_override}"
         return sha256(raw_scope.encode("utf-8")).hexdigest()[:16]
 
 
@@ -748,19 +819,20 @@ def _filter_schedule_by_date(
     ]
 
 
-def _find_course_detail_path(html: str, course_code: str) -> str:
+def _find_course_detail_path(
+    html: str, course_code: str, academic_year: str | None = None
+) -> str:
+    """Detail link of the course row; with academic_year, the row of that year.
+
+    A course can repeat across years; without academic_year the first (newest) row wins.
+    """
     from urllib.parse import urlparse
 
-    from selectolax.parser import HTMLParser
-
-    tree = HTMLParser(html)
     normalized_code = course_code.casefold()
-    for row in tree.css("tr"):
-        cells = row.css("td")
-        if len(cells) != 13:
+    for row_year, _semester, row in iter_grade_rows(html):
+        if academic_year is not None and row_year != academic_year:
             continue
-
-        if cells[0].text(strip=True).casefold() != normalized_code:
+        if row.css("td")[0].text(strip=True).casefold() != normalized_code:
             continue
 
         for link in row.css("a"):
@@ -772,7 +844,10 @@ def _find_course_detail_path(html: str, course_code: str) -> str:
                     path = f"/studis/{path}"
                 return path + (f"?{parsed.query}" if parsed.query else "")
 
-    raise StudisAuthError(f"Assessment detail link for course {course_code!r} was not found.")
+    year_note = f" in {academic_year}" if academic_year else ""
+    raise StudisAuthError(
+        f"Assessment detail link for course {course_code!r}{year_note} was not found."
+    )
 
 
 def _course_change_resources(courses: list[Course]) -> list[ChangeResource]:

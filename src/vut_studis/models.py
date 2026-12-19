@@ -225,6 +225,22 @@ class CourseStatusMode(StrEnum):
     FULL = "full"
 
 
+class Study(StudisModel):
+    """One study (programme enrolment) of the student, as listed on the study selection page."""
+
+    id: str
+    started_on: date | None = None
+    faculty: str | None = None
+    program: str | None = None
+    program_name: str | None = None
+    specialization: str | None = None
+    specialization_name: str | None = None
+    study_type: str | None = None
+    form: str | None = None
+    active: bool = False
+    selected: bool = False
+
+
 class Grade(StudisModel):
     course_code: str | None = None
     course_name: str

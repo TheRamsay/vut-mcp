@@ -9,6 +9,11 @@ async def test_get_course_detail_urls_uses_public_client_api(monkeypatch) -> Non
     html = """
     <table>
       <tr>
+        <th>Zkr.</th><th>Název předmětu</th><th>Jazyk</th><th>Typ</th><th>Kr.</th><th>VSP</th>
+        <th>Uk.</th><th>eL.</th><th>Zápočet</th><th>Body</th><th>Známka</th><th>Termín</th>
+        <th>Absl.</th>
+      </tr>
+      <tr>
         <td>ABC</td><td>Test Course</td><td>cs</td><td>P</td><td>5</td>
         <td>ano</td><td>zk</td><td>ne</td><td></td><td></td><td></td><td></td>
         <td><a href="student.phtml?sn=predmet_detail&amp;apid=123">detail</a></td>
