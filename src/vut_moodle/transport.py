@@ -1,5 +1,7 @@
 """Origin-scoped, separately persisted Moodle session transport."""
 
+import asyncio
+import weakref
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -12,6 +14,24 @@ from vut_moodle.errors import MoodleAuthError, MoodleContentError
 from vut_studis.auth import _cookie_header_for_url
 from vut_studis.config import ENV_PATH, Settings, set_env_value
 
+# Process-wide cap on in-flight Moodle operations. Every tool call builds its own
+# transport, so parallel MCP callers would otherwise fan out without bound.
+MAX_CONCURRENT_REQUESTS = 3
+# Activity pages are HTML; anything larger is not a page worth parsing.
+MAX_HTML_BYTES = 5 * 1024 * 1024
+
+_request_limits: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _request_limit() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    limit = _request_limits.get(loop)
+    if limit is None:
+        limit = _request_limits[loop] = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+    return limit
+
 
 class MoodleTransport:
     def __init__(self, settings: Settings, *, env_path: Path | None = None) -> None:
@@ -22,6 +42,10 @@ class MoodleTransport:
         return (await self.get_response(path)).text
 
     async def get_response(self, path: str) -> httpx.Response:
+        async with _request_limit():
+            return await self._get_response(path)
+
+    async def _get_response(self, path: str) -> httpx.Response:
         requested_url = self._resolve_request_url(path)
         await self._ensure_session_cookie()
         response = await self._request_authenticated(path, requested_url)
@@ -37,7 +61,15 @@ class MoodleTransport:
         return response
 
     async def get_same_origin_response(self, path: str) -> httpx.Response:
-        """Fetch HTML while refusing redirects before any off-origin request is made."""
+        """Fetch HTML while refusing redirects before any off-origin request is made.
+
+        A non-HTML final response (a file behind a resource activity) comes back with
+        its headers and an empty body; it is never downloaded.
+        """
+        async with _request_limit():
+            return await self._get_same_origin_response(path)
+
+    async def _get_same_origin_response(self, path: str) -> httpx.Response:
         requested_url = self._resolve_request_url(path)
         await self._ensure_session_cookie()
         response = await self._request_same_origin_authenticated(path, requested_url)
@@ -54,6 +86,10 @@ class MoodleTransport:
 
     async def download_file(self, path: str, *, max_bytes: int) -> tuple[bytes, str | None]:
         """Stream one same-origin Moodle plugin file into a bounded in-memory buffer."""
+        async with _request_limit():
+            return await self._download_file(path, max_bytes=max_bytes)
+
+    async def _download_file(self, path: str, *, max_bytes: int) -> tuple[bytes, str | None]:
         if max_bytes < 1:
             raise MoodleContentError("Moodle attachment byte limit must be positive.")
         requested_url = self._resolve_request_url(path)
@@ -104,7 +140,7 @@ class MoodleTransport:
         current_url = path
         async with self._http_client(cookie_jar, follow_redirects=False) as client:
             for _ in range(10):
-                response = await client.get(current_url)
+                response = await _get_html_or_headers(client, current_url)
                 if response.is_redirect:
                     location = response.headers.get("location")
                     target_url = urljoin(str(response.url), location or "")
@@ -256,6 +292,37 @@ class MoodleTransport:
         session_cookie = await refresh_moodle_session_cookie(self.settings)
         set_env_value(self.env_path, "VUT_MOODLE_SESSION_COOKIE", session_cookie)
         self.settings.moodle_session_cookie = session_cookie
+
+
+async def _get_html_or_headers(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    """GET one URL, reading the body only when it is a bounded HTML page."""
+    async with client.stream("GET", url) as response:
+        if response.is_redirect or not _is_html(response):
+            return httpx.Response(
+                response.status_code,
+                headers=response.headers,
+                request=response.request,
+            )
+        _check_content_length(response, max_bytes=MAX_HTML_BYTES)
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > MAX_HTML_BYTES:
+                raise MoodleContentError(f"Moodle page byte limit of {MAX_HTML_BYTES} exceeded.")
+        headers = response.headers.copy()
+        headers.pop("content-encoding", None)
+        headers.pop("content-length", None)
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=bytes(body),
+            request=response.request,
+        )
+
+
+def _is_html(response: httpx.Response) -> bool:
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().casefold()
+    return content_type in {"", "text/html", "application/xhtml+xml"}
 
 
 def _origin(url: str) -> tuple[str, str, int | None]:

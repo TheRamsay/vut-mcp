@@ -496,3 +496,43 @@ async def test_course_resource_cache_is_separated_by_access_mode_and_course(
     assert await web_client.get_course_resources(42) == []
     assert await api_client.get_course_resources(42) == []
     assert calls == ["web", "api"]
+
+
+@pytest.mark.asyncio
+async def test_web_file_activity_that_redirects_to_its_file_lists_that_file(tmp_path: Path) -> None:
+    course = MoodleCourse(
+        id=42, name="Algorithms", url="https://moodle.vut.cz/course/view.php?id=42"
+    )
+    file_url = "https://moodle.vut.cz/pluginfile.php/7/mod_resource/content/1/Lecture%201.pdf"
+
+    class FakeTransport:
+        async def get_response(self, url: str) -> SimpleNamespace:
+            if url == course.url:
+                return SimpleNamespace(
+                    text="<section class='section'><h3>Week 1</h3><div class='activity'>"
+                    "<a href='/mod/resource/view.php?id=101'>Lecture</a></div></section>",
+                    url=url,
+                    headers={},
+                )
+            return SimpleNamespace(
+                text="",
+                url=file_url,
+                headers={"content-type": "application/pdf", "content-length": "64000000"},
+            )
+
+    client = MoodleClient(
+        _settings(moodle_access_mode="web"),
+        cache_store=CacheStore(tmp_path / "cache.sqlite3"),
+        transport=FakeTransport(),  # type: ignore[arg-type]
+    )
+
+    async def courses(*, force_refresh: bool = False) -> list[MoodleCourse]:
+        return [course]
+
+    client.get_courses = courses  # type: ignore[method-assign]
+
+    [resource] = await client.get_course_resources(42)
+
+    assert [(f.name, f.url, f.size_bytes, f.mimetype) for f in resource.files] == [
+        ("Lecture 1.pdf", file_url, 64000000, "application/pdf")
+    ]
