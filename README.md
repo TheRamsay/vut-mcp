@@ -157,9 +157,21 @@ streamable HTTP on loopback and forward the port (e.g. a reverse SSH tunnel):
 uv run vut-mcp --http 127.0.0.1:8319 --token-file ~/.config/vut-mcp/http.token
 ```
 
-Only loopback binds are accepted. Every request needs `Authorization: Bearer <token>`
-(token of 32+ characters). The endpoint is `/mcp`, stateless, with plain JSON responses.
-Credentials still come from `.env` in the working directory.
+Every request needs `Authorization: Bearer <token>` (token of 32+ characters), read from
+`--token-file` or `$VUT_MCP_TOKEN`. The endpoint is `/mcp`, stateless, with plain JSON
+responses. Credentials still come from the environment or `.env` in the working directory.
+Non-loopback hosts need `--allow-remote`.
+
+### Container
+
+The `Dockerfile` serves HTTP on `0.0.0.0:8000` with `--allow-remote`. Pass `VUT_MCP_TOKEN`,
+`VUT_USERNAME`, `VUT_PASSWORD` and any Moodle settings as environment variables and mount
+a volume at `/data`. It holds the SQLite cache with course notes, dismissals and change
+history, plus the `.env` where refreshed session cookies are written. Do not set the
+`*_SESSION_COOKIE` variables in the environment: they override the refreshed values.
+
+Tools carry MCP `readOnlyHint` annotations. Only `vut_add_course_note` and
+`vut_dismiss_briefing_item` write, and only to the local cache.
 
 ## Raycast
 

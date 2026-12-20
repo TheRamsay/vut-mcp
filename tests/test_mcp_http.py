@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from vut_mcp.server import parse_http_bind
+from vut_mcp.server import parse_http_bind, read_token
 
 TOKEN = "t" * 40
 SERVE = "from vut_mcp.server import main; main()"
@@ -23,6 +23,24 @@ def test_parse_http_bind_loopback_only():
     for bad in ("0.0.0.0:8319", "192.168.0.5:1", "127.0.0.1:x", "8319"):
         with pytest.raises(ValueError):
             parse_http_bind(bad)
+
+
+def test_parse_http_bind_allow_remote():
+    assert parse_http_bind("0.0.0.0:8000", allow_remote=True) == ("0.0.0.0", 8000)
+    for bad in ("0.0.0.0:x", "8000", ":8000"):
+        with pytest.raises(ValueError):
+            parse_http_bind(bad, allow_remote=True)
+
+
+def test_read_token_from_env(monkeypatch):
+    monkeypatch.setenv("VUT_MCP_TOKEN", TOKEN)
+    assert read_token(None) == TOKEN
+    monkeypatch.setenv("VUT_MCP_TOKEN", "short")
+    with pytest.raises(ValueError):
+        read_token(None)
+    monkeypatch.delenv("VUT_MCP_TOKEN")
+    with pytest.raises(ValueError):
+        read_token(None)
 
 
 def test_non_loopback_bind_exits(tmp_path: Path):
@@ -101,4 +119,10 @@ def test_http_lists_tools(http_url):
     assert status == 200 and reply["result"]["serverInfo"]["name"] == "VUT Studis"
     status, reply = post(http_url, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert status == 200
-    assert "vut_get_agenda" in {t["name"] for t in reply["result"]["tools"]}
+    tools = {t["name"]: t for t in reply["result"]["tools"]}
+    assert "vut_get_agenda" in tools
+    hints = {name: t["annotations"]["readOnlyHint"] for name, t in tools.items()}
+    assert {n for n, ro in hints.items() if not ro} == {
+        "vut_add_course_note",
+        "vut_dismiss_briefing_item",
+    }
