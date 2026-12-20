@@ -16,7 +16,8 @@ from vut_studis.notifications import NotificationMode
 
 mcp = FastMCP("VUT Studis")
 
-# Every tool declares whether it changes stored state (course notes, dismissals).
+# Every tool declares whether it changes stored state (course notes, dismissals,
+# change-tracking snapshots and delivered notifications).
 READ = {"readOnlyHint": True}
 WRITE = {"readOnlyHint": False, "destructiveHint": False}
 LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
@@ -120,7 +121,7 @@ async def vut_get_student_summary(force_refresh: bool = False):
     return await get_studis_client().get_student_summary(force_refresh=force_refresh)
 
 
-@mcp.tool(annotations=READ)
+@mcp.tool(annotations=WRITE)
 async def vut_get_daily_briefing(
     horizon_days: int = 7,
     force_refresh: bool = False,
@@ -188,7 +189,7 @@ async def vut_get_assessment_dashboard(
     )
 
 
-@mcp.tool(annotations=READ)
+@mcp.tool(annotations=WRITE)
 async def vut_get_recent_changes(
     force_refresh: bool = True,
     include_pending_actions: bool = True,
@@ -200,7 +201,7 @@ async def vut_get_recent_changes(
     )
 
 
-@mcp.tool(annotations=READ)
+@mcp.tool(annotations=WRITE)
 async def vut_get_change_notifications(
     mode: str = "fast",
     force_refresh: bool = True,
@@ -330,6 +331,8 @@ def read_token(path: str | None) -> str:
         token = os.environ.get(TOKEN_ENV, "").strip()
         if not token:
             raise ValueError(f"--http needs --token-file or ${TOKEN_ENV}")
+    if not token.isascii():
+        raise ValueError("the bearer token must be ASCII")
     if len(token) < 32:
         raise ValueError("the bearer token must be at least 32 characters")
     return token

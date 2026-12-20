@@ -38,6 +38,9 @@ def test_read_token_from_env(monkeypatch):
     monkeypatch.setenv("VUT_MCP_TOKEN", "short")
     with pytest.raises(ValueError):
         read_token(None)
+    monkeypatch.setenv("VUT_MCP_TOKEN", "é" * 40)
+    with pytest.raises(ValueError):
+        read_token(None)
     monkeypatch.delenv("VUT_MCP_TOKEN")
     with pytest.raises(ValueError):
         read_token(None)
@@ -125,4 +128,7 @@ def test_http_lists_tools(http_url):
     assert {n for n, ro in hints.items() if not ro} == {
         "vut_add_course_note",
         "vut_dismiss_briefing_item",
+        "vut_get_change_notifications",
+        "vut_get_daily_briefing",
+        "vut_get_recent_changes",
     }

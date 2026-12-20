@@ -165,13 +165,16 @@ Non-loopback hosts need `--allow-remote`.
 ### Container
 
 The `Dockerfile` serves HTTP on `0.0.0.0:8000` with `--allow-remote`. Pass `VUT_MCP_TOKEN`,
-`VUT_USERNAME`, `VUT_PASSWORD` and any Moodle settings as environment variables and mount
+`VUT_BASE_URL=https://www.vut.cz`, `VUT_USERNAME`, `VUT_PASSWORD` and any Moodle settings as
+environment variables (the image does not include `.env`) and mount
 a volume at `/data`. It holds the SQLite cache with course notes, dismissals and change
 history, plus the `.env` where refreshed session cookies are written. Do not set the
 `*_SESSION_COOKIE` variables in the environment: they override the refreshed values.
 
-Tools carry MCP `readOnlyHint` annotations. Only `vut_add_course_note` and
-`vut_dismiss_briefing_item` write, and only to the local cache.
+Tools carry MCP `readOnlyHint` annotations. Five tools write, only to the local cache:
+`vut_add_course_note` and `vut_dismiss_briefing_item`, plus `vut_get_daily_briefing`,
+`vut_get_recent_changes` and `vut_get_change_notifications`, which record change-tracking
+snapshots (a change is reported once) and, with `mark_delivered`, delivered notifications.
 
 ## Raycast
 
