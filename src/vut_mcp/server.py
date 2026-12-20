@@ -1,8 +1,13 @@
+import argparse
 import asyncio
+import hmac
+import os
 from datetime import date
+from pathlib import Path
 from typing import cast
 
 from fastmcp import FastMCP
+from fastmcp.server.auth.providers.debug import DebugTokenVerifier
 
 from vut_mcp.agenda import build_agenda
 from vut_mcp.context import get_moodle_client, get_studis_client
@@ -11,8 +16,15 @@ from vut_studis.notifications import NotificationMode
 
 mcp = FastMCP("VUT Studis")
 
+# Every tool declares whether it changes stored state (course notes, dismissals,
+# change-tracking snapshots and delivered notifications).
+READ = {"readOnlyHint": True}
+WRITE = {"readOnlyHint": False, "destructiveHint": False}
+LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
+TOKEN_ENV = "VUT_MCP_TOKEN"
 
-@mcp.tool()
+
+@mcp.tool(annotations=READ)
 async def vut_get_agenda(horizon_days: int = 14, force_refresh: bool = False):
     """List a read-only, cross-source agenda of StudIS actions and Moodle deadlines."""
     if (
@@ -41,13 +53,13 @@ async def vut_get_agenda(horizon_days: int = 14, force_refresh: bool = False):
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_moodle_courses(force_refresh: bool = False):
     """List courses available to the student in VUT Moodle."""
     return await get_moodle_client().get_courses(force_refresh=force_refresh)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_moodle_assignments(
     course_id: int | None = None,
     force_refresh: bool = False,
@@ -59,7 +71,7 @@ async def vut_get_moodle_assignments(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_moodle_assignment_files(
     assignment_id: int,
     force_refresh: bool = False,
@@ -71,7 +83,7 @@ async def vut_get_moodle_assignment_files(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_moodle_assignment_file_content(
     assignment_id: int,
     file_url: str,
@@ -85,7 +97,7 @@ async def vut_get_moodle_assignment_file_content(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_moodle_course_resources(
     course_id: int,
     force_refresh: bool = False,
@@ -97,19 +109,19 @@ async def vut_get_moodle_course_resources(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_schedule(date_from: date | None = None, date_to: date | None = None):
     """Get read-only personal StudIS schedule items, optionally filtered by inclusive dates."""
     return await get_studis_client().get_schedule(date_from=date_from, date_to=date_to)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_student_summary(force_refresh: bool = False):
     """Use for a compact student overview: courses, credits, recent grades, and top actions."""
     return await get_studis_client().get_student_summary(force_refresh=force_refresh)
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def vut_get_daily_briefing(
     horizon_days: int = 7,
     force_refresh: bool = False,
@@ -123,25 +135,25 @@ async def vut_get_daily_briefing(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def vut_dismiss_briefing_item(action_id: str, reason: str | None = None):
     """Use when the user asks to hide/ignore a briefing item in local memory."""
     return get_studis_client().dismiss_briefing_item(action_id, reason=reason)
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def vut_add_course_note(course_code: str, body: str):
     """Use when the user asks to remember a personal note for a course."""
     return get_studis_client().add_course_note(course_code, body)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_notes(course_code: str | None = None):
     """Use to recall local personal notes; optionally limit to one course code."""
     return get_studis_client().get_course_notes(course_code)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_pending_actions(
     course_codes: list[str] | None = None,
     horizon_days: int | None = None,
@@ -155,7 +167,7 @@ async def vut_get_pending_actions(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_assessment_dashboard(
     horizon_days: int = 30,
     include_past: bool = False,
@@ -177,7 +189,7 @@ async def vut_get_assessment_dashboard(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def vut_get_recent_changes(
     force_refresh: bool = True,
     include_pending_actions: bool = True,
@@ -189,7 +201,7 @@ async def vut_get_recent_changes(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=WRITE)
 async def vut_get_change_notifications(
     mode: str = "fast",
     force_refresh: bool = True,
@@ -207,13 +219,13 @@ async def vut_get_change_notifications(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_courses(force_refresh: bool = False):
     """Use for the course list only. Prefer higher-level tools for planning or course health."""
     return await get_studis_client().get_courses(force_refresh=force_refresh)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_updates(limit: int = 100, force_refresh: bool = False):
     """List metadata and same-origin StudIS links only; never fetch announcement bodies."""
     return await get_studis_client().get_course_updates(
@@ -222,7 +234,7 @@ async def vut_get_course_updates(limit: int = 100, force_refresh: bool = False):
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_grades(course_code: str | None = None, force_refresh: bool = False):
     """Use for grades/points overview. For one course, prefer vut_get_course_status."""
     client = get_studis_client()
@@ -231,7 +243,7 @@ async def vut_get_grades(course_code: str | None = None, force_refresh: bool = F
     return await client.get_grades(force_refresh=force_refresh)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_points(course_code: str, force_refresh: bool = False):
     """Use for a narrow total-points answer. Prefer vut_get_course_status for context."""
     grades = await get_studis_client().get_course_grades(
@@ -241,7 +253,7 @@ async def vut_get_course_points(course_code: str, force_refresh: bool = False):
     return [course_points_payload(grade) for grade in grades]
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_status(
     course_code: str,
     mode: str = "summary",
@@ -259,7 +271,7 @@ async def vut_get_course_status(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_assessment(course_code: str, force_refresh: bool = False):
     """Use after vut_get_course_status for detailed assessment rows or minima."""
     return await get_studis_client().get_course_assessment(
@@ -268,7 +280,7 @@ async def vut_get_course_assessment(course_code: str, force_refresh: bool = Fals
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_assessment_message(
     course_code: str,
     item_order: int,
@@ -284,13 +296,13 @@ async def vut_get_assessment_message(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_terms(course_code: str, force_refresh: bool = False):
     """Use for detailed exam/credit term registration, capacity, timing, and earned points."""
     return await get_studis_client().get_course_terms(course_code, force_refresh=force_refresh)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 async def vut_get_course_assignments(course_code: str, force_refresh: bool = False):
     """Use for assignment deadlines, registration/submission status, and submitted files."""
     return await get_studis_client().get_course_assignments(
@@ -299,5 +311,65 @@ async def vut_get_course_assignments(course_code: str, force_refresh: bool = Fal
     )
 
 
-def main() -> None:
-    mcp.run()
+def parse_http_bind(value: str, allow_remote: bool = False) -> tuple[str, int]:
+    """Parse ``HOST:PORT``; non-loopback hosts need ``allow_remote``."""
+    host, _, port = value.rpartition(":")
+    if not host or not port.isdigit():
+        raise ValueError(f"--http must be HOST:PORT, got {value!r}")
+    if host not in LOOPBACK and not allow_remote:
+        raise ValueError(
+            f"--http must be a loopback HOST:PORT without --allow-remote, got {value!r}"
+        )
+    return host.strip("[]"), int(port)
+
+
+def read_token(path: str | None) -> str:
+    """Read the bearer token from ``path``, or from $VUT_MCP_TOKEN when no file is given."""
+    if path:
+        token = Path(path).read_text().strip()
+    else:
+        token = os.environ.get(TOKEN_ENV, "").strip()
+        if not token:
+            raise ValueError(f"--http needs --token-file or ${TOKEN_ENV}")
+    if not token.isascii():
+        raise ValueError("the bearer token must be ASCII")
+    if len(token) < 32:
+        raise ValueError("the bearer token must be at least 32 characters")
+    return token
+
+
+def bearer_verifier(token: str) -> DebugTokenVerifier:
+    return DebugTokenVerifier(validate=lambda given: hmac.compare_digest(given, token))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="vut-mcp", description="VUT Studis MCP server (stdio by default)."
+    )
+    parser.add_argument("--http", metavar="HOST:PORT", help="serve streamable HTTP at /mcp")
+    parser.add_argument(
+        "--token-file", help=f"bearer token required on every HTTP request (default: ${TOKEN_ENV})"
+    )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow a non-loopback --http host, e.g. 0.0.0.0 inside a container",
+    )
+    args = parser.parse_args(argv)
+    if not args.http:
+        mcp.run()
+        return
+    try:
+        host, port = parse_http_bind(args.http, allow_remote=args.allow_remote)
+        mcp.auth = bearer_verifier(read_token(args.token_file))
+    except (OSError, ValueError) as e:
+        parser.error(str(e))
+    mcp.run(
+        transport="http",
+        host=host,
+        port=port,
+        path="/mcp",
+        show_banner=False,
+        stateless_http=True,
+        json_response=True,
+    )

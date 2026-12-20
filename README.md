@@ -148,6 +148,34 @@ For Codex, configure the MCP server with this command:
 uv --directory /Users/ramsay/dev/vut-mcp run vut-mcp
 ```
 
+### HTTP transport
+
+By default the server speaks stdio. For a client on another machine, run it over
+streamable HTTP on loopback and forward the port (e.g. a reverse SSH tunnel):
+
+```bash
+uv run vut-mcp --http 127.0.0.1:8319 --token-file ~/.config/vut-mcp/http.token
+```
+
+Every request needs `Authorization: Bearer <token>` (token of 32+ characters), read from
+`--token-file` or `$VUT_MCP_TOKEN`. The endpoint is `/mcp`, stateless, with plain JSON
+responses. Credentials still come from the environment or `.env` in the working directory.
+Non-loopback hosts need `--allow-remote`.
+
+### Container
+
+The `Dockerfile` serves HTTP on `0.0.0.0:8000` with `--allow-remote`. Pass `VUT_MCP_TOKEN`,
+`VUT_BASE_URL=https://www.vut.cz`, `VUT_USERNAME`, `VUT_PASSWORD` and any Moodle settings as
+environment variables (the image does not include `.env`) and mount
+a volume at `/data`. It holds the SQLite cache with course notes, dismissals and change
+history, plus the `.env` where refreshed session cookies are written. Do not set the
+`*_SESSION_COOKIE` variables in the environment: they override the refreshed values.
+
+Tools carry MCP `readOnlyHint` annotations. Five tools write, only to the local cache:
+`vut_add_course_note` and `vut_dismiss_briefing_item`, plus `vut_get_daily_briefing`,
+`vut_get_recent_changes` and `vut_get_change_notifications`, which record change-tracking
+snapshots (a change is reported once) and, with `mark_delivered`, delivered notifications.
+
 ## Raycast
 
 Run the native extension in development mode:
