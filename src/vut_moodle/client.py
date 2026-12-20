@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from vut_moodle.api import MoodleApi
 from vut_moodle.errors import (
@@ -273,6 +273,7 @@ class MoodleClient:
                 if resource.resource_type in {"file", "folder"}:
                     files = _merge_files(
                         files,
+                        _direct_file(activity_response),
                         parse_resource_files(
                             activity_response.text,
                             base_url=str(activity_response.url),
@@ -548,6 +549,24 @@ def _resource_files_from_api(value: object, url: Callable[[str], str]) -> list[M
         )
         seen_urls.add(safe_url)
     return files
+
+
+def _direct_file(response) -> list[MoodleFile]:
+    """A file activity that redirected straight to its file (the body was not downloaded)."""
+    url = str(response.url)
+    path = urlparse(url).path
+    if response.text or not path.startswith("/pluginfile.php/"):
+        return []
+    content_length = response.headers.get("content-length")
+    content_type = response.headers.get("content-type", "").split(";")[0].strip()
+    return [
+        MoodleFile(
+            name=unquote(path.rsplit("/", 1)[-1]) or "file",
+            url=url,
+            size_bytes=int(content_length) if content_length and content_length.isdigit() else None,
+            mimetype=content_type or None,
+        )
+    ]
 
 
 def _merge_files(*groups: list[MoodleFile]) -> list[MoodleFile]:

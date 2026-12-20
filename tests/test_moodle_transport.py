@@ -284,3 +284,78 @@ async def test_download_off_origin_redirect_cannot_replace_moodle_session(tmp_pa
     assert redirected_cookie_headers == ["MoodleSession=old"]
     assert settings.moodle_session_cookie == "MoodleSession=old"
     assert env_path.read_text() == 'VUT_MOODLE_SESSION_COOKIE="MoodleSession=old"\n'
+
+
+class _UnreadableStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        raise AssertionError("the file body must not be downloaded")
+        yield b""  # pragma: no cover
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_same_origin_response_returns_file_headers_without_body(tmp_path: Path) -> None:
+    file_url = "https://moodle.vut.cz/pluginfile.php/7/mod_resource/content/1/slides.pdf"
+    respx.get("https://moodle.vut.cz/mod/resource/view.php?id=101").mock(
+        return_value=httpx.Response(303, headers={"location": file_url})
+    )
+    respx.get(file_url).mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "application/pdf", "content-length": "64000000"},
+            stream=_UnreadableStream(),
+        )
+    )
+    transport = MoodleTransport(_settings(), env_path=tmp_path / ".env")
+
+    response = await transport.get_same_origin_response("/mod/resource/view.php?id=101")
+
+    assert str(response.url) == file_url
+    assert response.content == b""
+    assert response.headers["content-length"] == "64000000"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_same_origin_response_rejects_oversized_html(tmp_path: Path) -> None:
+    respx.get("https://moodle.vut.cz/course/view.php?id=42").mock(
+        return_value=httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            content=b"<p>" + b"x" * (6 * 1024 * 1024),
+        )
+    )
+    transport = MoodleTransport(_settings(), env_path=tmp_path / ".env")
+
+    with pytest.raises(MoodleContentError):
+        await transport.get_same_origin_response("/course/view.php?id=42")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_parallel_transports_share_one_request_limit(tmp_path: Path) -> None:
+    import asyncio
+
+    from vut_moodle import transport as transport_module
+
+    in_flight = 0
+    peak = 0
+
+    async def slow_page(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.02)
+        in_flight -= 1
+        return httpx.Response(200, html="<title>Dashboard</title>")
+
+    respx.get("https://moodle.vut.cz/my/").mock(side_effect=slow_page)
+
+    await asyncio.gather(
+        *(
+            MoodleTransport(_settings(), env_path=tmp_path / ".env").get_response("/my/")
+            for _ in range(8)
+        )
+    )
+
+    assert peak == transport_module.MAX_CONCURRENT_REQUESTS
