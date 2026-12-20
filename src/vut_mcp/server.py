@@ -1,8 +1,12 @@
+import argparse
 import asyncio
+import hmac
 from datetime import date
+from pathlib import Path
 from typing import cast
 
 from fastmcp import FastMCP
+from fastmcp.server.auth.providers.debug import DebugTokenVerifier
 
 from vut_mcp.agenda import build_agenda
 from vut_mcp.context import get_moodle_client, get_studis_client
@@ -299,5 +303,50 @@ async def vut_get_course_assignments(course_code: str, force_refresh: bool = Fal
     )
 
 
-def main() -> None:
-    mcp.run()
+def parse_http_bind(value: str) -> tuple[str, int]:
+    """Parse ``127.0.0.1:PORT``; only loopback hosts are allowed."""
+    host, _, port = value.rpartition(":")
+    if host not in {"127.0.0.1", "localhost", "::1", "[::1]"} or not port.isdigit():
+        raise ValueError(f"--http must be a loopback HOST:PORT, got {value!r}")
+    return host.strip("[]"), int(port)
+
+
+def read_token(path: str) -> str:
+    token = Path(path).read_text().strip()
+    if len(token) < 32:
+        raise ValueError("--token-file must hold a token of at least 32 characters")
+    return token
+
+
+def bearer_verifier(token: str) -> DebugTokenVerifier:
+    return DebugTokenVerifier(validate=lambda given: hmac.compare_digest(given, token))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="vut-mcp", description="VUT Studis MCP server (stdio by default)."
+    )
+    parser.add_argument(
+        "--http", metavar="127.0.0.1:PORT", help="serve streamable HTTP on loopback at /mcp"
+    )
+    parser.add_argument("--token-file", help="bearer token required on every HTTP request")
+    args = parser.parse_args(argv)
+    if not args.http:
+        mcp.run()
+        return
+    try:
+        host, port = parse_http_bind(args.http)
+        if not args.token_file:
+            raise ValueError("--http needs --token-file")
+        mcp.auth = bearer_verifier(read_token(args.token_file))
+    except (OSError, ValueError) as e:
+        parser.error(str(e))
+    mcp.run(
+        transport="http",
+        host=host,
+        port=port,
+        path="/mcp",
+        show_banner=False,
+        stateless_http=True,
+        json_response=True,
+    )

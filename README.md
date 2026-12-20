@@ -148,6 +148,19 @@ For Codex, configure the MCP server with this command:
 uv --directory /Users/ramsay/dev/vut-mcp run vut-mcp
 ```
 
+### HTTP transport
+
+By default the server speaks stdio. For a client on another machine, run it over
+streamable HTTP on loopback and forward the port (e.g. a reverse SSH tunnel):
+
+```bash
+uv run vut-mcp --http 127.0.0.1:8319 --token-file ~/.config/vut-mcp/http.token
+```
+
+Only loopback binds are accepted. Every request needs `Authorization: Bearer <token>`
+(token of 32+ characters). The endpoint is `/mcp`, stateless, with plain JSON responses.
+Credentials still come from `.env` in the working directory.
+
 ## Raycast
 
 Run the native extension in development mode:
